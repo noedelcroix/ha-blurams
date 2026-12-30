@@ -74,6 +74,11 @@ def async_register_views(hass: HomeAssistant) -> None:
     data["captcha_views_registered"] = True
 
 
+def async_captcha_session_alive(hass: HomeAssistant, nonce: str | None) -> bool:
+    """Return whether the one-time session behind a sign-in page still exists."""
+    return nonce is not None and nonce in _sessions(hass)
+
+
 async def async_create_captcha_session(
     hass: HomeAssistant, flow_id: str, nonce: str
 ) -> None:
@@ -157,6 +162,37 @@ def build_login_page(flow_id: str, nonce: str) -> str:
 </html>"""
 
 
+def build_expired_page() -> str:
+    """Return the HTML shown when a sign-in page URL is no longer valid."""
+    return """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blurams sign-in expired</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; max-width: 28rem; margin: 3rem auto; padding: 0 1rem; }
+    a.button { display: inline-block; margin-top: 1.5rem; padding: .7rem 1rem;
+      background: #03a9f4; color: #fff; text-decoration: none; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>This sign-in page has expired</h1>
+  <p>Each Blurams sign-in page belongs to a single setup attempt and stops
+    working after 10 minutes, after a Home Assistant restart, or once that
+    setup has been started again.</p>
+  <p>Close this tab and restart the setup from Home Assistant: open
+    <strong>Settings &gt; Devices &amp; Services</strong>, find the Blurams
+    integration, and click <strong>Configure</strong> (or its
+    <strong>Reauthenticate</strong> notice), then complete the sign-in within
+    10 minutes.</p>
+  <a class="button" href="/config/integrations/integration/blurams">
+    Open the Blurams integration
+  </a>
+</body>
+</html>"""
+
+
 def build_csp() -> str:
     """Return the Content-Security-Policy of the sign-in page."""
     return (
@@ -197,8 +233,14 @@ class BluramsCaptchaPageView(HomeAssistantView):
         """Serve the login page."""
         captcha_session = _sessions(self.hass).get(nonce)
         if captcha_session is None or captcha_session.flow_id != flow_id:
-            return _captcha_error(
-                "This authentication page has expired.", HTTPStatus.GONE
+            return web.Response(
+                text=build_expired_page(),
+                status=HTTPStatus.GONE,
+                content_type="text/html",
+                headers={
+                    "Cache-Control": "no-store",
+                    "Referrer-Policy": "no-referrer",
+                },
             )
 
         return web.Response(

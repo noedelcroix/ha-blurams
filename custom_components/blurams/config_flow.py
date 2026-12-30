@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import logging
 import secrets
 from typing import Any, override
 
@@ -10,8 +11,14 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowRe
 from homeassistant.const import CONF_USERNAME
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
-from .auth import async_create_captcha_session, async_register_views
+from .auth import (
+    async_captcha_session_alive,
+    async_create_captcha_session,
+    async_register_views,
+)
 from .const import CONF_BLURAMS_COOKIES, DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class BluramsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -22,6 +29,7 @@ class BluramsConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the flow."""
         self._captcha_url: str | None = None
+        self._captcha_nonce: str | None = None
         self._auth_data: dict[str, Any] | None = None
 
     @override
@@ -43,10 +51,17 @@ class BluramsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Complete the external CAPTCHA step."""
         if user_input is None:
-            # The frontend polls the flow while the sign-in page is open.
-            # Keep showing the same external step instead of aborting, so the
-            # browser can still finish the sign-in.
-            if self._captcha_url is None:
+            # The frontend polls the flow while the sign-in page is open. The
+            # one-time session behind the page can die out from under it (the
+            # 10-minute TTL, a Home Assistant restart, or a newer setup
+            # attempt), so a stale URL must never be re-shown: mint a fresh
+            # session and page instead.
+            if self._captcha_url is None or not async_captcha_session_alive(
+                self.hass, self._captcha_nonce
+            ):
+                _LOGGER.info(
+                    "The Blurams sign-in page expired; generating a new one"
+                )
                 return await self._async_show_captcha()
             return self.async_external_step(step_id="captcha", url=self._captcha_url)
         self._auth_data = user_input
@@ -85,6 +100,7 @@ class BluramsConfigFlow(ConfigFlow, domain=DOMAIN):
         async_register_views(self.hass)
         captcha_nonce = secrets.token_urlsafe(32)
         await async_create_captcha_session(self.hass, self.flow_id, captcha_nonce)
+        self._captcha_nonce = captcha_nonce
         self._captcha_url = (
             f"{base_url}/api/blurams/auth/{self.flow_id}/{captcha_nonce}"
         )
